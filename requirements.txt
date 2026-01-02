@@ -1,0 +1,4 @@
+# No external dependencies required for Slice 1
+# Future slices will add:
+# - Pillow (for image EXIF manipulation)
+# - ffmpeg-python (for video metadata)

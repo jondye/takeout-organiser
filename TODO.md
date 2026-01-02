@@ -6,14 +6,14 @@ This project is implemented in vertical slices. Each slice delivers a complete, 
 
 ---
 
-## Slice 1: Basic ZIP Extraction
+## Slice 1: Basic ZIP Extraction ✅ COMPLETE
 **Goal:** Extract a single ZIP file to a destination folder
 
-- [ ] Create basic Python script structure
-- [ ] Add command-line argument for source ZIP file
-- [ ] Add command-line argument for destination folder
-- [ ] Extract ZIP file to destination
-- [ ] Test with one takeout ZIP file
+- [x] Create basic Python script structure
+- [x] Add command-line argument for source ZIP file
+- [x] Add command-line argument for destination folder
+- [x] Extract ZIP file to destination
+- [x] Test with one takeout ZIP file
 
 **Runnable:** `python organizer.py <zip-file> <destination>`
 
