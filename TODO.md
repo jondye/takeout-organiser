@@ -19,13 +19,13 @@ This project is implemented in vertical slices. Each slice delivers a complete, 
 
 ---
 
-## Slice 2: Multiple ZIP Files with Folder Merging
+## Slice 2: Multiple ZIP Files with Folder Merging ✅ COMPLETE
 **Goal:** Extract multiple ZIP files, merging duplicate folders
 
-- [ ] Accept multiple ZIP files or folder containing ZIPs
-- [ ] Extract all ZIPs to same destination (folders merge automatically)
-- [ ] Print summary of extracted files
-- [ ] Test with multiple takeout ZIPs
+- [x] Accept multiple ZIP files or folder containing ZIPs
+- [x] Extract all ZIPs to same destination (folders merge automatically)
+- [x] Print summary of extracted files
+- [x] Test with multiple takeout ZIPs
 
 **Runnable:** `python organizer.py <zip-folder> <destination>`
 

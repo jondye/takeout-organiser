@@ -1,4 +1,11 @@
-# No external dependencies required for Slice 1
+# Development dependencies
+pre-commit
+black
+mypy
+
+# Runtime dependencies
+# (None required for Slices 1-2)
+
 # Future slices will add:
 # - Pillow (for image EXIF manipulation)
 # - ffmpeg-python (for video metadata)
