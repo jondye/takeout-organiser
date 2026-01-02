@@ -1,0 +1,112 @@
+# Project TODO List
+
+## Implementation Strategy
+
+This project is implemented in vertical slices. Each slice delivers a complete, runnable feature that builds on the previous slice.
+
+---
+
+## Slice 1: Basic ZIP Extraction
+**Goal:** Extract a single ZIP file to a destination folder
+
+- [ ] Create basic Python script structure
+- [ ] Add command-line argument for source ZIP file
+- [ ] Add command-line argument for destination folder
+- [ ] Extract ZIP file to destination
+- [ ] Test with one takeout ZIP file
+
+**Runnable:** `python organizer.py <zip-file> <destination>`
+
+---
+
+## Slice 2: Multiple ZIP Files with Folder Merging
+**Goal:** Extract multiple ZIP files, merging duplicate folders
+
+- [ ] Accept multiple ZIP files or folder containing ZIPs
+- [ ] Extract all ZIPs to same destination (folders merge automatically)
+- [ ] Print summary of extracted files
+- [ ] Test with multiple takeout ZIPs
+
+**Runnable:** `python organizer.py <zip-folder> <destination>`
+
+---
+
+## Slice 3: Metadata Reading and Matching
+**Goal:** Identify metadata files and their corresponding media files
+
+- [ ] Scan extracted files for `.supplemental-metadata.json` files
+- [ ] Parse JSON metadata files
+- [ ] Match metadata files to media files (remove `.supplemental-metadata.json` extension)
+- [ ] Print report of matched files
+- [ ] Test metadata file detection
+
+**Runnable:** `python organizer.py <zip-folder> <destination>` (shows metadata report)
+
+---
+
+## Slice 4: Metadata Application to Images
+**Goal:** Apply metadata from JSON to image files
+
+- [ ] Install Pillow or similar library for EXIF handling
+- [ ] Read EXIF data from image files
+- [ ] Check if photoTakenTime is missing in EXIF
+- [ ] Write photoTakenTime from JSON to image EXIF
+- [ ] Print report of updated images
+- [ ] Test with sample images
+
+**Runnable:** `python organizer.py <zip-folder> <destination>` (extracts and updates images)
+
+---
+
+## Slice 5: Metadata Application to Videos
+**Goal:** Apply metadata from JSON to video files
+
+- [ ] Install ffmpeg-python or similar for video metadata
+- [ ] Read metadata from video files
+- [ ] Check if creation date is missing
+- [ ] Write creation date from JSON to video metadata
+- [ ] Print report of updated videos
+- [ ] Test with sample videos
+
+**Runnable:** `python organizer.py <zip-folder> <destination>` (extracts and updates all media)
+
+---
+
+## Slice 6: Dry-Run Mode
+**Goal:** Preview metadata changes without applying them
+
+- [ ] Add `--dry-run` flag to CLI
+- [ ] Skip actual metadata writing in dry-run mode
+- [ ] Print detailed report of what would be changed
+- [ ] Show before/after values for each file
+- [ ] Test dry-run mode
+
+**Runnable:** 
+- `python organizer.py <source> <destination>` (applies changes)
+- `python organizer.py <source> <destination> --dry-run` (preview only)
+
+---
+
+## Slice 7: Internationalization
+**Goal:** Support English (GB) and German translations
+
+- [ ] Set up i18n framework (gettext)
+- [ ] Extract all user-facing strings
+- [ ] Create English (en_gb) translations
+- [ ] Create German (de_de) translations
+- [ ] Add `--language` option to CLI
+- [ ] Test all strings in both languages
+
+**Runnable:** 
+- `python organizer.py <source> <destination>` (default language)
+- `python organizer.py <source> <destination> --language de_de` (German)
+
+---
+
+## Future Enhancements (Optional)
+
+- [ ] Add progress bar for large extractions
+- [ ] Add configuration file support
+- [ ] Add logging to file
+- [ ] Handle geolocation metadata
+- [ ] Support additional metadata fields
