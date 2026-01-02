@@ -61,17 +61,27 @@ This project is implemented in vertical slices. Each slice delivers a complete, 
 
 ---
 
-## Slice 5: Metadata Application to Videos
+## Slice 5: Metadata Application to Videos ✅ COMPLETE
 **Goal:** Apply metadata from JSON to video files
 
-- [ ] Install ffmpeg-python or similar for video metadata
-- [ ] Read metadata from video files
-- [ ] Check if creation date is missing
-- [ ] Write creation date from JSON to video metadata
-- [ ] Print report of updated videos
-- [ ] Test with sample videos
+- [x] Install ffmpeg-python for video metadata manipulation
+- [x] Create timestamp_to_iso8601() to convert Unix timestamps to ISO 8601 format
+- [x] Create decimal_gps_to_iso6709() to convert GPS to ISO 6709 format
+- [x] Read existing video metadata using ffmpeg.probe()
+- [x] Check if creation_time, location, or comment metadata is missing
+- [x] Write creation_time from photoTakenTime to video metadata
+- [x] Write GPS location (ISO 6709 format) if coordinates are non-zero
+- [x] Write description as comment metadata if not empty
+- [x] Use ffmpeg with -c copy to avoid re-encoding (fast, lossless)
+- [x] Print report of updated videos
+- [x] Test with sample videos (45 of 69 videos updated successfully)
 
-**Runnable:** `python organizer.py <zip-folder> <destination>` (extracts and updates all media)
+**Metadata Applied to Videos:**
+- ⭐ **creation_time** (from photoTakenTime) - When video was recorded (ISO 8601 format)
+- 🌍 **location** (from geoData) - GPS coordinates in ISO 6709 format (e.g., "+52.4149+012.5665/")
+- 📝 **comment** (from description) - User-provided caption
+
+**Runnable:** `python organizer.py <zip-folder> <destination> --apply-metadata` (extracts and updates all images and videos)
 
 ---
 

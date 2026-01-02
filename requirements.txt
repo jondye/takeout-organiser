@@ -5,6 +5,4 @@ mypy
 
 # Runtime dependencies
 Pillow  # For image EXIF manipulation
-
-# Future slices will add:
-# - ffmpeg-python (for video metadata)
+ffmpeg-python  # For video metadata

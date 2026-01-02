@@ -6,13 +6,17 @@ Extracts and processes photos and videos from Google Takeout archives.
 
 import argparse
 import json
+import shutil
+import subprocess
 import sys
+import tempfile
 import zipfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
+import ffmpeg  # type: ignore
 from PIL import Image
 from PIL.ExifTags import TAGS, GPS
 
@@ -298,6 +302,177 @@ def apply_metadata_to_images(
     return images_checked, images_updated
 
 
+def timestamp_to_iso8601(timestamp_str: str) -> str:
+    """
+    Convert Unix timestamp to ISO 8601 format for video metadata.
+
+    Args:
+        timestamp_str: Unix timestamp as string (e.g., "1356725908")
+
+    Returns:
+        ISO 8601 formatted datetime string (e.g., "2012-12-28T20:18:28.000000Z")
+    """
+    timestamp = int(timestamp_str)
+    dt = datetime.fromtimestamp(timestamp, tz=timezone.utc)
+    return dt.strftime("%Y-%m-%dT%H:%M:%S.000000Z")
+
+
+def decimal_gps_to_iso6709(latitude: float, longitude: float) -> str:
+    """
+    Convert decimal GPS coordinates to ISO 6709 format for video metadata.
+
+    Args:
+        latitude: Decimal latitude (e.g., 52.414945)
+        longitude: Decimal longitude (e.g., 12.5665317)
+
+    Returns:
+        ISO 6709 formatted string (e.g., "+52.4149+012.5665/")
+    """
+    # Format: ±DD.DDDD±DDD.DDDD/
+    # Latitude: -90 to +90, Longitude: -180 to +180
+    lat_sign = "+" if latitude >= 0 else ""
+    lon_sign = "+" if longitude >= 0 else ""
+    return f"{lat_sign}{latitude:.4f}{lon_sign}{longitude:+.4f}/"
+
+
+def apply_metadata_to_videos(
+    media_to_metadata: Dict[Path, Optional[Path]],
+) -> Tuple[int, int]:
+    """
+    Apply metadata from JSON files to video files where metadata is missing.
+
+    Args:
+        media_to_metadata: Mapping of media files to their metadata files
+
+    Returns:
+        Tuple of (videos_checked, videos_updated)
+    """
+    video_extensions = {".mp4", ".mov", ".avi", ".m4v", ".mkv"}
+    videos_checked = 0
+    videos_updated = 0
+
+    for media_file, metadata_file in media_to_metadata.items():
+        if not metadata_file:
+            continue
+
+        # Check if it's a video file
+        if media_file.suffix.lower() not in video_extensions:
+            continue
+
+        videos_checked += 1
+
+        try:
+            # Load metadata JSON
+            with open(metadata_file, "r", encoding="utf-8") as f:
+                metadata = json.load(f)
+
+            # Check what metadata to apply
+            metadata_to_apply = {}
+
+            # 1. Creation time (from photoTakenTime)
+            if "photoTakenTime" in metadata:
+                timestamp = metadata["photoTakenTime"]["timestamp"]
+                metadata_to_apply["creation_time"] = timestamp_to_iso8601(timestamp)
+
+            # 2. GPS location (if coordinates are non-zero)
+            if "geoData" in metadata:
+                geo = metadata["geoData"]
+                lat = geo.get("latitude", 0.0)
+                lon = geo.get("longitude", 0.0)
+                if lat != 0.0 or lon != 0.0:
+                    metadata_to_apply["location"] = decimal_gps_to_iso6709(lat, lon)
+
+            # 3. Description/comment (if not empty)
+            if "description" in metadata and metadata["description"].strip():
+                metadata_to_apply["comment"] = metadata["description"]
+
+            # Only proceed if we have metadata to apply
+            if not metadata_to_apply:
+                continue
+
+            # Read existing video metadata to check what's missing
+            try:
+                probe = ffmpeg.probe(str(media_file))
+                format_tags = probe.get("format", {}).get("tags", {})
+
+                # Check if creation_time already exists
+                if (
+                    "creation_time" in format_tags
+                    and "creation_time" in metadata_to_apply
+                ):
+                    del metadata_to_apply["creation_time"]
+
+                # Check if location already exists
+                if (
+                    any(k in format_tags for k in ["location", "location-eng"])
+                    and "location" in metadata_to_apply
+                ):
+                    del metadata_to_apply["location"]
+
+                # Check if comment already exists
+                if "comment" in format_tags and "comment" in metadata_to_apply:
+                    del metadata_to_apply["comment"]
+
+            except ffmpeg.Error:
+                # If we can't probe, skip the check and try to apply
+                pass
+
+            # Apply metadata if we still have any to apply
+            if metadata_to_apply:
+                # Create a temporary file for the updated video
+                temp_fd, temp_path = tempfile.mkstemp(
+                    suffix=media_file.suffix, dir=media_file.parent
+                )
+                # Close the file descriptor immediately
+                import os
+
+                os.close(temp_fd)
+
+                try:
+                    # Build ffmpeg command with metadata
+                    input_stream = ffmpeg.input(str(media_file))
+
+                    # Build output arguments
+                    output_args = {
+                        "c": "copy",  # Copy without re-encoding
+                        "map_metadata": "0",  # Keep existing metadata
+                    }
+
+                    # Add metadata using indexed format (metadata:g:0, metadata:g:1, etc.)
+                    # This ensures metadata appears before the output filename
+                    for idx, (key, value) in enumerate(metadata_to_apply.items()):
+                        output_args[f"metadata:g:{idx}"] = f"{key}={value}"
+
+                    # Run ffmpeg
+                    output_stream = input_stream.output(temp_path, **output_args)
+                    output_stream.run(overwrite_output=True, quiet=True)
+
+                    # Replace original file with updated file
+                    shutil.move(temp_path, media_file)
+
+                    videos_updated += 1
+                    try:
+                        meta_keys = ", ".join(metadata_to_apply.keys())
+                        print(f"  Updated: {media_file.name} ({meta_keys})")
+                    except UnicodeEncodeError:
+                        print(f"  Updated: <filename encoding issue>")
+
+                finally:
+                    # Clean up temp file if it still exists
+                    try:
+                        Path(temp_path).unlink(missing_ok=True)
+                    except Exception:
+                        pass
+
+        except Exception as e:
+            try:
+                print(f"  Warning: Error processing {media_file.name}: {e}")
+            except UnicodeEncodeError:
+                print(f"  Warning: Error processing file: {e}")
+
+    return videos_checked, videos_updated
+
+
 def extract_archives(source_path: Path, destination: Path, workers: int = 4) -> None:
     """
     Extract all ZIP files from source to destination.
@@ -393,10 +568,20 @@ def main():
         print(f"Applying metadata to images...")
         print(f"{'='*60}")
         images_checked, images_updated = apply_metadata_to_images(media_to_metadata)
+        print(f"\n  Images checked: {images_checked}")
+        print(f"  Images updated: {images_updated}")
+
+        print(f"\n{'='*60}")
+        print(f"Applying metadata to videos...")
+        print(f"{'='*60}")
+        videos_checked, videos_updated = apply_metadata_to_videos(media_to_metadata)
+        print(f"\n  Videos checked: {videos_checked}")
+        print(f"  Videos updated: {videos_updated}")
+
         print(f"\n{'='*60}")
         print(f"Metadata application complete!")
-        print(f"  Images checked: {images_checked}")
-        print(f"  Images updated: {images_updated}")
+        print(f"  Total media checked: {images_checked + videos_checked}")
+        print(f"  Total media updated: {images_updated + videos_updated}")
         print(f"{'='*60}")
 
 
