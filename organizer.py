@@ -19,12 +19,16 @@ from typing import Dict, List, Optional, Tuple
 import ffmpeg  # type: ignore
 from PIL import Image
 from PIL.ExifTags import TAGS, GPS
+from tqdm import tqdm
 
 # Create lookup from EXIF tag names to their numeric IDs
 EXIF_TAG_IDS = {name: tag_id for tag_id, name in TAGS.items()}
 
 # GPS IFD tag
 GPS_IFD_TAG = 0x8825
+
+# Global verbose flag
+VERBOSE = False
 
 
 def decimal_to_dms(
@@ -111,21 +115,41 @@ def scan_metadata_files(root_path: Path) -> Dict[Path, Optional[Path]]:
 
     # Build a mapping of media files to metadata files
     media_to_metadata: Dict[Path, Optional[Path]] = {}
+    orphaned_count = 0
 
-    for metadata_file in metadata_files:
-        # Remove the .supplemental-metadata.json extension to get the media filename
-        media_name = metadata_file.name.replace(".supplemental-metadata.json", "")
-        media_file = metadata_file.parent / media_name
+    # Process metadata files with progress bar
+    with tqdm(
+        metadata_files,
+        desc="Scanning metadata",
+        unit="file",
+        ncols=80,
+        disable=len(metadata_files) == 0,
+    ) as pbar:
+        for metadata_file in pbar:
+            # Remove the .supplemental-metadata.json extension to get the media filename
+            media_name = metadata_file.name.replace(".supplemental-metadata.json", "")
+            media_file = metadata_file.parent / media_name
 
-        if media_file.exists():
-            media_to_metadata[media_file] = metadata_file
-        else:
-            # Metadata file exists but no corresponding media file
-            try:
-                rel_path = str(metadata_file.relative_to(root_path))
-                print(f"  Warning: Metadata without media: {rel_path}")
-            except Exception:
-                pass  # Skip if path can't be displayed
+            if media_file.exists():
+                media_to_metadata[media_file] = metadata_file
+                pbar.set_postfix_str(f"Matched: {len(media_to_metadata)}")
+            else:
+                # Metadata file exists but no corresponding media file
+                orphaned_count += 1
+                if VERBOSE:
+                    try:
+                        rel_path = str(metadata_file.relative_to(root_path))
+                        print(f"\n  Warning: Metadata without media: {rel_path}")
+                    except Exception:
+                        pass  # Skip if path can't be displayed
+
+    # Show summary of orphaned metadata files
+    if orphaned_count > 0:
+        print(
+            f"\n  Warning: Found {orphaned_count} metadata file(s) without corresponding media files"
+        )
+        if not VERBOSE:
+            print(f"           Use --verbose to see details")
 
     return media_to_metadata
 
@@ -140,6 +164,9 @@ def print_metadata_report(
         root_path: Root directory being scanned
         media_to_metadata: Mapping of media files to metadata files
     """
+    if not VERBOSE:
+        return  # Skip detailed report unless verbose mode is enabled
+
     if not media_to_metadata:
         print("\n  No metadata files found.")
         return
@@ -213,127 +240,147 @@ def apply_metadata_to_images(
     images_checked = 0
     images_updated = 0
 
-    for media_file, metadata_file in media_to_metadata.items():
-        if not metadata_file:
-            continue
+    # Filter for images only
+    image_items = [
+        (media_file, metadata_file)
+        for media_file, metadata_file in media_to_metadata.items()
+        if metadata_file and media_file.suffix.lower() in image_extensions
+    ]
 
-        # Check if it's an image file
-        if media_file.suffix.lower() not in image_extensions:
-            continue
+    # Process images with progress bar
+    with tqdm(
+        image_items,
+        desc="Processing images",
+        unit="file",
+        ncols=80,
+        disable=len(image_items) == 0,
+    ) as pbar:
+        for media_file, metadata_file in pbar:
+            images_checked += 1
+            metadata_applied = False
 
-        images_checked += 1
-        metadata_applied = False
-
-        try:
-            # Load metadata JSON
-            with open(metadata_file, "r", encoding="utf-8") as f:
-                metadata = json.load(f)
-
-            # Try to read existing EXIF data
             try:
-                image = Image.open(media_file)
-                exif_data = image.getexif()
-                metadata_changes = []
+                # Load metadata JSON
+                with open(metadata_file, "r", encoding="utf-8") as f:
+                    metadata = json.load(f)
 
-                # Apply photo taken time if missing
-                if "photoTakenTime" in metadata:
-                    has_datetime_original = (
-                        EXIF_TAG_IDS["DateTimeOriginal"] in exif_data
-                    )
-                    if not has_datetime_original:
-                        timestamp = int(metadata["photoTakenTime"]["timestamp"])
-                        photo_taken = datetime.fromtimestamp(timestamp)
-                        new_datetime = photo_taken.strftime("%Y:%m:%d %H:%M:%S")
-                        if not dry_run:
-                            exif_data[EXIF_TAG_IDS["DateTimeOriginal"]] = new_datetime
-                            exif_data[EXIF_TAG_IDS["DateTime"]] = new_datetime
-                        metadata_changes.append(
-                            f"DateTimeOriginal: None -> {new_datetime}"
+                # Try to read existing EXIF data
+                try:
+                    image = Image.open(media_file)
+                    exif_data = image.getexif()
+                    metadata_changes = []
+
+                    # Apply photo taken time if missing
+                    if "photoTakenTime" in metadata:
+                        has_datetime_original = (
+                            EXIF_TAG_IDS["DateTimeOriginal"] in exif_data
                         )
-                        metadata_applied = True
-
-                # Apply description/caption if present and missing
-                if metadata.get("description"):
-                    has_description = EXIF_TAG_IDS["ImageDescription"] in exif_data
-                    if not has_description:
-                        desc = metadata["description"]
-                        if not dry_run:
-                            exif_data[EXIF_TAG_IDS["ImageDescription"]] = desc
-                        metadata_changes.append(
-                            f"Description: None -> '{desc[:50]}...'"
-                        )
-                        metadata_applied = True
-
-                # Apply GPS location if present and missing
-                if "geoData" in metadata:
-                    geo = metadata["geoData"]
-                    lat = geo.get("latitude", 0.0)
-                    lon = geo.get("longitude", 0.0)
-                    alt = geo.get("altitude", 0.0)
-
-                    # Check if GPS data is valid (not 0,0)
-                    if lat != 0.0 or lon != 0.0:
-                        # Get or create GPS IFD
-                        gps_ifd = exif_data.get_ifd(GPS_IFD_TAG)
-
-                        # Check if GPS data already exists
-                        has_gps = GPS.GPSLatitude in gps_ifd
-
-                        if not has_gps:
+                        if not has_datetime_original:
+                            timestamp = int(metadata["photoTakenTime"]["timestamp"])
+                            photo_taken = datetime.fromtimestamp(timestamp)
+                            new_datetime = photo_taken.strftime("%Y:%m:%d %H:%M:%S")
                             if not dry_run:
-                                # GPSLatitude and GPSLatitudeRef
-                                gps_ifd[GPS.GPSLatitude] = decimal_to_dms(lat)
-                                gps_ifd[GPS.GPSLatitudeRef] = "N" if lat >= 0 else "S"
-
-                                # GPSLongitude and GPSLongitudeRef
-                                gps_ifd[GPS.GPSLongitude] = decimal_to_dms(lon)
-                                gps_ifd[GPS.GPSLongitudeRef] = "E" if lon >= 0 else "W"
-
-                                # GPSAltitude and GPSAltitudeRef (if altitude is valid)
-                                if alt > 0:
-                                    # Store altitude as rational
-                                    gps_ifd[GPS.GPSAltitude] = (
-                                        int(abs(alt) * 100),
-                                        100,
-                                    )
-                                    gps_ifd[GPS.GPSAltitudeRef] = (
-                                        0 if alt >= 0 else 1
-                                    )  # 0 = above sea level
-
-                            gps_str = f"({lat:.6f}, {lon:.6f})"
-                            if alt > 0:
-                                gps_str += f" alt={alt:.1f}m"
-                            metadata_changes.append(f"GPS: None -> {gps_str}")
+                                exif_data[EXIF_TAG_IDS["DateTimeOriginal"]] = (
+                                    new_datetime
+                                )
+                                exif_data[EXIF_TAG_IDS["DateTime"]] = new_datetime
+                            metadata_changes.append(
+                                f"DateTimeOriginal: None -> {new_datetime}"
+                            )
                             metadata_applied = True
 
-                if metadata_applied:
-                    if not dry_run:
-                        # Save the image with updated EXIF
-                        image.save(media_file, exif=exif_data)
-                    images_updated += 1
-                    try:
-                        if dry_run:
-                            print(f"  [DRY RUN] Would update: {media_file.name}")
-                            for change in metadata_changes:
-                                print(f"            {change}")
-                        else:
-                            print(f"  Updated: {media_file.name}")
-                    except UnicodeEncodeError:
-                        print(f"  Updated: <filename encoding issue>")
+                    # Apply description/caption if present and missing
+                    if metadata.get("description"):
+                        has_description = EXIF_TAG_IDS["ImageDescription"] in exif_data
+                        if not has_description:
+                            desc = metadata["description"]
+                            if not dry_run:
+                                exif_data[EXIF_TAG_IDS["ImageDescription"]] = desc
+                            metadata_changes.append(
+                                f"Description: None -> '{desc[:50]}...'"
+                            )
+                            metadata_applied = True
 
-                image.close()
+                    # Apply GPS location if present and missing
+                    if "geoData" in metadata:
+                        geo = metadata["geoData"]
+                        lat = geo.get("latitude", 0.0)
+                        lon = geo.get("longitude", 0.0)
+                        alt = geo.get("altitude", 0.0)
+
+                        # Check if GPS data is valid (not 0,0)
+                        if lat != 0.0 or lon != 0.0:
+                            # Get or create GPS IFD
+                            gps_ifd = exif_data.get_ifd(GPS_IFD_TAG)
+
+                            # Check if GPS data already exists
+                            has_gps = GPS.GPSLatitude in gps_ifd
+
+                            if not has_gps:
+                                if not dry_run:
+                                    # GPSLatitude and GPSLatitudeRef
+                                    gps_ifd[GPS.GPSLatitude] = decimal_to_dms(lat)
+                                    gps_ifd[GPS.GPSLatitudeRef] = (
+                                        "N" if lat >= 0 else "S"
+                                    )
+
+                                    # GPSLongitude and GPSLongitudeRef
+                                    gps_ifd[GPS.GPSLongitude] = decimal_to_dms(lon)
+                                    gps_ifd[GPS.GPSLongitudeRef] = (
+                                        "E" if lon >= 0 else "W"
+                                    )
+
+                                    # GPSAltitude and GPSAltitudeRef (if altitude is valid)
+                                    if alt > 0:
+                                        # Store altitude as rational
+                                        gps_ifd[GPS.GPSAltitude] = (
+                                            int(abs(alt) * 100),
+                                            100,
+                                        )
+                                        gps_ifd[GPS.GPSAltitudeRef] = (
+                                            0 if alt >= 0 else 1
+                                        )  # 0 = above sea level
+
+                                gps_str = f"({lat:.6f}, {lon:.6f})"
+                                if alt > 0:
+                                    gps_str += f" alt={alt:.1f}m"
+                                metadata_changes.append(f"GPS: None -> {gps_str}")
+                                metadata_applied = True
+
+                    if metadata_applied:
+                        if not dry_run:
+                            # Save the image with updated EXIF
+                            image.save(media_file, exif=exif_data)
+                        images_updated += 1
+                        pbar.set_postfix_str(f"Updated: {images_updated}")
+                        if VERBOSE:
+                            try:
+                                if dry_run:
+                                    print(
+                                        f"\n  [DRY RUN] Would update: {media_file.name}"
+                                    )
+                                    for change in metadata_changes:
+                                        print(f"            {change}")
+                                else:
+                                    print(f"\n  Updated: {media_file.name}")
+                                    for change in metadata_changes:
+                                        print(f"           {change}")
+                            except UnicodeEncodeError:
+                                print(f"\n  Updated: <filename encoding issue>")
+
+                    image.close()
+
+                except Exception as e:
+                    try:
+                        print(f"  Warning: Could not update {media_file.name}: {e}")
+                    except UnicodeEncodeError:
+                        print(f"  Warning: Could not update file: {e}")
 
             except Exception as e:
                 try:
-                    print(f"  Warning: Could not update {media_file.name}: {e}")
+                    print(f"  Warning: Error processing {media_file.name}: {e}")
                 except UnicodeEncodeError:
-                    print(f"  Warning: Could not update file: {e}")
-
-        except Exception as e:
-            try:
-                print(f"  Warning: Error processing {media_file.name}: {e}")
-            except UnicodeEncodeError:
-                print(f"  Warning: Error processing file: {e}")
+                    print(f"  Warning: Error processing file: {e}")
 
     return images_checked, images_updated
 
@@ -388,141 +435,160 @@ def apply_metadata_to_videos(
     videos_checked = 0
     videos_updated = 0
 
-    for media_file, metadata_file in media_to_metadata.items():
-        if not metadata_file:
-            continue
+    # Filter for videos only
+    video_items = [
+        (media_file, metadata_file)
+        for media_file, metadata_file in media_to_metadata.items()
+        if metadata_file and media_file.suffix.lower() in video_extensions
+    ]
 
-        # Check if it's a video file
-        if media_file.suffix.lower() not in video_extensions:
-            continue
+    # Process videos with progress bar
+    with tqdm(
+        video_items,
+        desc="Processing videos",
+        unit="file",
+        ncols=80,
+        disable=len(video_items) == 0,
+    ) as pbar:
+        for media_file, metadata_file in pbar:
+            videos_checked += 1
 
-        videos_checked += 1
-
-        try:
-            # Load metadata JSON
-            with open(metadata_file, "r", encoding="utf-8") as f:
-                metadata = json.load(f)
-
-            # Check what metadata to apply
-            metadata_to_apply = {}
-
-            # 1. Creation time (from photoTakenTime)
-            if "photoTakenTime" in metadata:
-                timestamp = metadata["photoTakenTime"]["timestamp"]
-                metadata_to_apply["creation_time"] = timestamp_to_iso8601(timestamp)
-
-            # 2. GPS location (if coordinates are non-zero)
-            if "geoData" in metadata:
-                geo = metadata["geoData"]
-                lat = geo.get("latitude", 0.0)
-                lon = geo.get("longitude", 0.0)
-                if lat != 0.0 or lon != 0.0:
-                    metadata_to_apply["location"] = decimal_gps_to_iso6709(lat, lon)
-
-            # 3. Description/comment (if not empty)
-            if "description" in metadata and metadata["description"].strip():
-                metadata_to_apply["comment"] = metadata["description"]
-
-            # Only proceed if we have metadata to apply
-            if not metadata_to_apply:
-                continue
-
-            # Read existing video metadata to check what's missing
             try:
-                probe = ffmpeg.probe(str(media_file))
-                format_tags = probe.get("format", {}).get("tags", {})
+                # Load metadata JSON
+                with open(metadata_file, "r", encoding="utf-8") as f:
+                    metadata = json.load(f)
 
-                # Check if creation_time already exists
-                if (
-                    "creation_time" in format_tags
-                    and "creation_time" in metadata_to_apply
-                ):
-                    del metadata_to_apply["creation_time"]
+                # Check what metadata to apply
+                metadata_to_apply = {}
 
-                # Check if location already exists
-                if (
-                    any(k in format_tags for k in ["location", "location-eng"])
-                    and "location" in metadata_to_apply
-                ):
-                    del metadata_to_apply["location"]
+                # 1. Creation time (from photoTakenTime)
+                if "photoTakenTime" in metadata:
+                    timestamp = metadata["photoTakenTime"]["timestamp"]
+                    metadata_to_apply["creation_time"] = timestamp_to_iso8601(timestamp)
 
-                # Check if comment already exists
-                if "comment" in format_tags and "comment" in metadata_to_apply:
-                    del metadata_to_apply["comment"]
+                # 2. GPS location (if coordinates are non-zero)
+                if "geoData" in metadata:
+                    geo = metadata["geoData"]
+                    lat = geo.get("latitude", 0.0)
+                    lon = geo.get("longitude", 0.0)
+                    if lat != 0.0 or lon != 0.0:
+                        metadata_to_apply["location"] = decimal_gps_to_iso6709(lat, lon)
 
-            except ffmpeg.Error:
-                # If we can't probe, skip the check and try to apply
-                pass
+                # 3. Description/comment (if not empty)
+                if "description" in metadata and metadata["description"].strip():
+                    metadata_to_apply["comment"] = metadata["description"]
 
-            # Apply metadata if we still have any to apply
-            if metadata_to_apply:
-                if dry_run:
-                    # In dry-run mode, just report what would be changed
-                    videos_updated += 1
-                    try:
-                        print(f"  [DRY RUN] Would update: {media_file.name}")
-                        for key, value in metadata_to_apply.items():
-                            # Format the value for display
-                            display_value = value
-                            if key == "creation_time":
-                                display_value = f"{value[:19]} UTC"
-                            elif len(value) > 50:
-                                display_value = f"{value[:50]}..."
-                            print(f"            {key}: None -> {display_value}")
-                    except UnicodeEncodeError:
-                        print(f"  [DRY RUN] Would update: <filename encoding issue>")
-                else:
-                    # Create a temporary file for the updated video
-                    temp_fd, temp_path = tempfile.mkstemp(
-                        suffix=media_file.suffix, dir=media_file.parent
-                    )
-                    # Close the file descriptor immediately
-                    import os
+                # Only proceed if we have metadata to apply
+                if not metadata_to_apply:
+                    continue
 
-                    os.close(temp_fd)
+                # Read existing video metadata to check what's missing
+                try:
+                    probe = ffmpeg.probe(str(media_file))
+                    format_tags = probe.get("format", {}).get("tags", {})
 
-                    try:
-                        # Build ffmpeg command with metadata
-                        input_stream = ffmpeg.input(str(media_file))
+                    # Check if creation_time already exists
+                    if (
+                        "creation_time" in format_tags
+                        and "creation_time" in metadata_to_apply
+                    ):
+                        del metadata_to_apply["creation_time"]
 
-                        # Build output arguments
-                        output_args = {
-                            "c": "copy",  # Copy without re-encoding
-                            "map_metadata": "0",  # Keep existing metadata
-                        }
+                    # Check if location already exists
+                    if (
+                        any(k in format_tags for k in ["location", "location-eng"])
+                        and "location" in metadata_to_apply
+                    ):
+                        del metadata_to_apply["location"]
 
-                        # Add metadata using indexed format (metadata:g:0, metadata:g:1, etc.)
-                        # This ensures metadata appears before the output filename
-                        for idx, (key, value) in enumerate(metadata_to_apply.items()):
-                            output_args[f"metadata:g:{idx}"] = f"{key}={value}"
+                    # Check if comment already exists
+                    if "comment" in format_tags and "comment" in metadata_to_apply:
+                        del metadata_to_apply["comment"]
 
-                        # Run ffmpeg
-                        output_stream = input_stream.output(temp_path, **output_args)
-                        output_stream.run(overwrite_output=True, quiet=True)
+                except ffmpeg.Error:
+                    # If we can't probe, skip the check and try to apply
+                    pass
 
-                        # Replace original file with updated file
-                        shutil.move(temp_path, media_file)
-
+                # Apply metadata if we still have any to apply
+                if metadata_to_apply:
+                    if dry_run:
+                        # In dry-run mode, just report what would be changed
                         videos_updated += 1
-                        videos_updated += 1
-                        try:
-                            meta_keys = ", ".join(metadata_to_apply.keys())
-                            print(f"  Updated: {media_file.name} ({meta_keys})")
-                        except UnicodeEncodeError:
-                            print(f"  Updated: <filename encoding issue>")
+                        pbar.set_postfix_str(f"Updated: {videos_updated}")
+                        if VERBOSE:
+                            try:
+                                print(f"\n  [DRY RUN] Would update: {media_file.name}")
+                                for key, value in metadata_to_apply.items():
+                                    # Format the value for display
+                                    display_value = value
+                                    if key == "creation_time":
+                                        display_value = f"{value[:19]} UTC"
+                                    elif len(value) > 50:
+                                        display_value = f"{value[:50]}..."
+                                    print(f"            {key}: None -> {display_value}")
+                            except UnicodeEncodeError:
+                                print(
+                                    f"\n  [DRY RUN] Would update: <filename encoding issue>"
+                                )
+                    else:
+                        # Create a temporary file for the updated video
+                        temp_fd, temp_path = tempfile.mkstemp(
+                            suffix=media_file.suffix, dir=media_file.parent
+                        )
+                        # Close the file descriptor immediately
+                        import os
 
-                    finally:
-                        # Clean up temp file if it still exists
-                        try:
-                            Path(temp_path).unlink(missing_ok=True)
-                        except Exception:
-                            pass
+                        os.close(temp_fd)
 
-        except Exception as e:
-            try:
-                print(f"  Warning: Error processing {media_file.name}: {e}")
-            except UnicodeEncodeError:
-                print(f"  Warning: Error processing file: {e}")
+                        try:
+                            # Build ffmpeg command with metadata
+                            input_stream = ffmpeg.input(str(media_file))
+
+                            # Build output arguments
+                            output_args = {
+                                "c": "copy",  # Copy without re-encoding
+                                "map_metadata": "0",  # Keep existing metadata
+                            }
+
+                            # Add metadata using indexed format (metadata:g:0, metadata:g:1, etc.)
+                            # This ensures metadata appears before the output filename
+                            for idx, (key, value) in enumerate(
+                                metadata_to_apply.items()
+                            ):
+                                output_args[f"metadata:g:{idx}"] = f"{key}={value}"
+
+                            # Run ffmpeg
+                            output_stream = input_stream.output(
+                                temp_path, **output_args
+                            )
+                            output_stream.run(overwrite_output=True, quiet=True)
+
+                            # Replace original file with updated file
+                            shutil.move(temp_path, media_file)
+
+                            videos_updated += 1
+                            pbar.set_postfix_str(f"Updated: {videos_updated}")
+                            if VERBOSE:
+                                try:
+                                    meta_keys = ", ".join(metadata_to_apply.keys())
+                                    print(
+                                        f"\n  Updated: {media_file.name} ({meta_keys})"
+                                    )
+                                except UnicodeEncodeError:
+                                    print(f"\n  Updated: <filename encoding issue>")
+
+                        finally:
+                            # Clean up temp file if it still exists
+                            try:
+                                Path(temp_path).unlink(missing_ok=True)
+                            except Exception:
+                                pass
+
+            except Exception as e:
+                try:
+                    print(f"  Warning: Error processing {media_file.name}: {e}")
+                except UnicodeEncodeError:
+                    print(f"  Warning: Error processing file: {e}")
 
     return videos_checked, videos_updated
 
@@ -554,14 +620,19 @@ def extract_archives(source_path: Path, destination: Path, workers: int = 4) -> 
             for zip_file in zip_files
         }
 
-        # Process completed extractions as they finish
-        for future in as_completed(future_to_zip):
-            zip_name, file_count = future.result()
-            completed += 1
-            total_files += file_count
-            print(
-                f"  [{completed}/{len(zip_files)}] Extracted {file_count} files from {zip_name}"
-            )
+        # Process completed extractions as they finish with progress bar
+        with tqdm(
+            total=len(zip_files),
+            desc="Extracting ZIPs",
+            unit="file",
+            ncols=80,
+        ) as pbar:
+            for future in as_completed(future_to_zip):
+                zip_name, file_count = future.result()
+                completed += 1
+                total_files += file_count
+                pbar.set_postfix_str(f"{zip_name}: {file_count} files")
+                pbar.update(1)
 
     # Print extraction summary
     print(f"\n{'='*60}")
@@ -602,8 +673,18 @@ def main():
         action="store_true",
         help="Preview metadata changes without applying them (requires --apply-metadata)",
     )
+    parser.add_argument(
+        "--verbose",
+        "-v",
+        action="store_true",
+        help="Show detailed output including individual file updates and metadata report",
+    )
 
     args = parser.parse_args()
+
+    # Set global verbose flag
+    global VERBOSE
+    VERBOSE = args.verbose
 
     # Create destination folder if it doesn't exist
     destination = Path(args.destination)
@@ -617,9 +698,14 @@ def main():
         print(f"\nSkipping extraction, scanning existing files in: {destination}")
 
     # Metadata scanning phase
-    print(f"\nScanning for metadata files...")
     media_to_metadata = scan_metadata_files(destination)
-    print_metadata_report(destination, media_to_metadata)
+    print(
+        f"\nFound {len(media_to_metadata)} media file(s) with metadata in {destination}"
+    )
+
+    # Display metadata report only in verbose mode
+    if VERBOSE:
+        print_metadata_report(destination, media_to_metadata)
 
     # Metadata application phase
     if args.apply_metadata:
