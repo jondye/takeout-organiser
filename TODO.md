@@ -44,17 +44,20 @@ This project is implemented in vertical slices. Each slice delivers a complete, 
 
 ---
 
-## Slice 4: Metadata Application to Images
+## Slice 4: Metadata Application to Images ✅ COMPLETE
 **Goal:** Apply metadata from JSON to image files
 
-- [ ] Install Pillow or similar library for EXIF handling
-- [ ] Read EXIF data from image files
-- [ ] Check if photoTakenTime is missing in EXIF
-- [ ] Write photoTakenTime from JSON to image EXIF
-- [ ] Print report of updated images
-- [ ] Test with sample images
+- [x] Install Pillow or similar library for EXIF handling
+- [x] Read EXIF data from image files
+- [x] Check if photoTakenTime is missing in EXIF
+- [x] Write photoTakenTime from JSON to image EXIF DateTimeOriginal (tag 36867)
+- [x] Write description/caption to ImageDescription (tag 270)
+- [x] Write GPS location data (latitude, longitude, altitude) to GPS IFD (tag 0x8825)
+- [x] Convert decimal coordinates to DMS (degrees/minutes/seconds) format for EXIF
+- [x] Print report of updated images
+- [x] Test with sample images and verify GPS accuracy (~10cm precision)
 
-**Runnable:** `python organizer.py <zip-folder> <destination>` (extracts and updates images)
+**Runnable:** `python organizer.py <zip-folder> <destination> --apply-metadata` (extracts and updates images with timestamps, descriptions, and GPS location)
 
 ---
 

@@ -9,8 +9,35 @@ import json
 import sys
 import zipfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
+
+from PIL import Image
+from PIL.ExifTags import TAGS, GPS
+
+
+def decimal_to_dms(
+    decimal: float,
+) -> Tuple[Tuple[int, int], Tuple[int, int], Tuple[int, int]]:
+    """
+    Convert decimal degrees to degrees, minutes, seconds format for EXIF.
+
+    Args:
+        decimal: Decimal degrees (e.g., 52.414945)
+
+    Returns:
+        Tuple of ((degrees, 1), (minutes, 1), (seconds, 100))
+        representing degrees/1, minutes/1, (seconds*100)/100
+    """
+    degrees = int(abs(decimal))
+    minutes_decimal = (abs(decimal) - degrees) * 60
+    minutes = int(minutes_decimal)
+    seconds = (minutes_decimal - minutes) * 60
+    # Store seconds as rational with denominator 100 for precision
+    seconds_rational = int(round(seconds * 100))
+
+    return ((degrees, 1), (minutes, 1), (seconds_rational, 100))
 
 
 def find_zip_files(source_path: Path) -> List[Path]:
@@ -159,6 +186,118 @@ def print_metadata_report(
     print(f"\n{'='*60}")
 
 
+def apply_metadata_to_images(
+    media_to_metadata: Dict[Path, Optional[Path]],
+) -> Tuple[int, int]:
+    """
+    Apply metadata from JSON files to image files where EXIF data is missing.
+
+    Args:
+        media_to_metadata: Mapping of media files to their metadata files
+
+    Returns:
+        Tuple of (images_checked, images_updated)
+    """
+    image_extensions = {".jpg", ".jpeg", ".png", ".gif", ".bmp", ".tiff"}
+    images_checked = 0
+    images_updated = 0
+
+    for media_file, metadata_file in media_to_metadata.items():
+        if not metadata_file:
+            continue
+
+        # Check if it's an image file
+        if media_file.suffix.lower() not in image_extensions:
+            continue
+
+        images_checked += 1
+        metadata_applied = False
+
+        try:
+            # Load metadata JSON
+            with open(metadata_file, "r", encoding="utf-8") as f:
+                metadata = json.load(f)
+
+            # Try to read existing EXIF data
+            try:
+                image = Image.open(media_file)
+                exif_data = image.getexif()
+
+                # Apply photo taken time if missing
+                if "photoTakenTime" in metadata:
+                    has_datetime_original = 36867 in exif_data
+                    if not has_datetime_original:
+                        timestamp = int(metadata["photoTakenTime"]["timestamp"])
+                        photo_taken = datetime.fromtimestamp(timestamp)
+                        exif_data[36867] = photo_taken.strftime("%Y:%m:%d %H:%M:%S")
+                        exif_data[306] = photo_taken.strftime("%Y:%m:%d %H:%M:%S")
+                        metadata_applied = True
+
+                # Apply description/caption if present and missing
+                if metadata.get("description"):
+                    has_description = 270 in exif_data  # ImageDescription tag
+                    if not has_description:
+                        exif_data[270] = metadata["description"]
+                        metadata_applied = True
+
+                # Apply GPS location if present and missing
+                if "geoData" in metadata:
+                    geo = metadata["geoData"]
+                    lat = geo.get("latitude", 0.0)
+                    lon = geo.get("longitude", 0.0)
+                    alt = geo.get("altitude", 0.0)
+
+                    # Check if GPS data is valid (not 0,0)
+                    if lat != 0.0 or lon != 0.0:
+                        # Get or create GPS IFD
+                        gps_ifd = exif_data.get_ifd(0x8825)
+
+                        # Check if GPS data already exists
+                        has_gps = 2 in gps_ifd  # GPSLatitude tag
+
+                        if not has_gps:
+                            # GPSLatitude and GPSLatitudeRef
+                            gps_ifd[2] = decimal_to_dms(lat)
+                            gps_ifd[1] = "N" if lat >= 0 else "S"
+
+                            # GPSLongitude and GPSLongitudeRef
+                            gps_ifd[4] = decimal_to_dms(lon)
+                            gps_ifd[3] = "E" if lon >= 0 else "W"
+
+                            # GPSAltitude and GPSAltitudeRef (if altitude is valid)
+                            if alt > 0:
+                                # Store altitude as rational
+                                gps_ifd[6] = (int(abs(alt) * 100), 100)
+                                gps_ifd[5] = 0 if alt >= 0 else 1  # 0 = above sea level
+
+                            metadata_applied = True
+
+                if metadata_applied:
+                    # Save the image with updated EXIF
+                    image.save(media_file, exif=exif_data)
+                    images_updated += 1
+                    try:
+                        print(f"  Updated: {media_file.name}")
+                    except UnicodeEncodeError:
+                        print(f"  Updated: <filename encoding issue>")
+
+                image.close()
+
+            except Exception as e:
+                try:
+                    print(f"  Warning: Could not update {media_file.name}: {e}")
+                except UnicodeEncodeError:
+                    print(f"  Warning: Could not update file: {e}")
+
+        except Exception as e:
+            try:
+                print(f"  Warning: Error processing {media_file.name}: {e}")
+            except UnicodeEncodeError:
+                print(f"  Warning: Error processing file: {e}")
+
+    return images_checked, images_updated
+
+
 def extract_archives(source_path: Path, destination: Path, workers: int = 4) -> None:
     """
     Extract all ZIP files from source to destination.
@@ -224,6 +363,11 @@ def main():
         action="store_true",
         help="Skip extraction and only scan for metadata in destination folder",
     )
+    parser.add_argument(
+        "--apply-metadata",
+        action="store_true",
+        help="Apply metadata to images from JSON files",
+    )
 
     args = parser.parse_args()
 
@@ -242,6 +386,18 @@ def main():
     print(f"\nScanning for metadata files...")
     media_to_metadata = scan_metadata_files(destination)
     print_metadata_report(destination, media_to_metadata)
+
+    # Metadata application phase
+    if args.apply_metadata:
+        print(f"\n{'='*60}")
+        print(f"Applying metadata to images...")
+        print(f"{'='*60}")
+        images_checked, images_updated = apply_metadata_to_images(media_to_metadata)
+        print(f"\n{'='*60}")
+        print(f"Metadata application complete!")
+        print(f"  Images checked: {images_checked}")
+        print(f"  Images updated: {images_updated}")
+        print(f"{'='*60}")
 
 
 if __name__ == "__main__":

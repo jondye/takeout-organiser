@@ -4,8 +4,7 @@ black
 mypy
 
 # Runtime dependencies
-# (None required for Slices 1-2)
+Pillow  # For image EXIF manipulation
 
 # Future slices will add:
-# - Pillow (for image EXIF manipulation)
 # - ffmpeg-python (for video metadata)
