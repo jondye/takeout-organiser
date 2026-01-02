@@ -83,18 +83,28 @@ def find_zip_files(source_path: Path) -> List[Path]:
 
 def extract_zip(zip_path: Path, destination: Path) -> Tuple[str, int]:
     """
-    Extract a ZIP file to the destination folder.
+    Extract a ZIP file to the destination folder, excluding .trashed-* files.
 
     Args:
         zip_path: Path to the ZIP file to extract
         destination: Destination folder for extracted files
 
     Returns:
-        Tuple of (zip filename, number of files extracted)
+        Tuple of (zip filename, number of files extracted excluding trashed files)
     """
     with zipfile.ZipFile(zip_path, "r") as zip_ref:
-        file_count = len(zip_ref.filelist)
-        zip_ref.extractall(destination)
+        # Filter out .trashed-* files
+        members_to_extract = [
+            member
+            for member in zip_ref.filelist
+            if not Path(member.filename).name.startswith(".trashed-")
+        ]
+
+        # Extract only non-trashed files
+        for member in members_to_extract:
+            zip_ref.extract(member, destination)
+
+        file_count = len(members_to_extract)
 
     return (zip_path.name, file_count)
 
