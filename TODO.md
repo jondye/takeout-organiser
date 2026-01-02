@@ -31,14 +31,14 @@ This project is implemented in vertical slices. Each slice delivers a complete, 
 
 ---
 
-## Slice 3: Metadata Reading and Matching
+## Slice 3: Metadata Reading and Matching ✅ COMPLETE
 **Goal:** Identify metadata files and their corresponding media files
 
-- [ ] Scan extracted files for `.supplemental-metadata.json` files
-- [ ] Parse JSON metadata files
-- [ ] Match metadata files to media files (remove `.supplemental-metadata.json` extension)
-- [ ] Print report of matched files
-- [ ] Test metadata file detection
+- [x] Scan extracted files for `.supplemental-metadata.json` files
+- [x] Parse JSON metadata files
+- [x] Match metadata files to media files (remove `.supplemental-metadata.json` extension)
+- [x] Print report of matched files
+- [x] Test metadata file detection
 
 **Runnable:** `python organizer.py <zip-folder> <destination>` (shows metadata report)
 
