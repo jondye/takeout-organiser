@@ -85,18 +85,29 @@ This project is implemented in vertical slices. Each slice delivers a complete, 
 
 ---
 
-## Slice 6: Dry-Run Mode
+## Slice 6: Dry-Run Mode ✅ COMPLETE
 **Goal:** Preview metadata changes without applying them
 
-- [ ] Add `--dry-run` flag to CLI
-- [ ] Skip actual metadata writing in dry-run mode
-- [ ] Print detailed report of what would be changed
-- [ ] Show before/after values for each file
-- [ ] Test dry-run mode
+- [x] Add `--dry-run` flag to CLI
+- [x] Modify apply_metadata_to_images() to accept dry_run parameter
+- [x] Modify apply_metadata_to_videos() to accept dry_run parameter
+- [x] Skip actual file writing in dry-run mode
+- [x] Print detailed report showing what would be changed
+- [x] Show before/after values for each metadata field (DateTimeOriginal, GPS, Description, creation_time, location, comment)
+- [x] Test dry-run mode with images and videos
+
+**Dry-Run Output Example:**
+```
+[DRY RUN] Would update: Unbenannt1.gif
+          DateTimeOriginal: None -> 1998:02:03 11:32:40
+
+[DRY RUN] Would update: VID-20241224-WA0019.mp4
+          creation_time: None -> 2024-12-24T08:17:32 UTC
+```
 
 **Runnable:** 
-- `python organizer.py <source> <destination>` (applies changes)
-- `python organizer.py <source> <destination> --dry-run` (preview only)
+- `python organizer.py <source> <destination> --apply-metadata` (applies changes)
+- `python organizer.py <source> <destination> --apply-metadata --dry-run` (preview only)
 
 ---
 
