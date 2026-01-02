@@ -318,6 +318,12 @@ def process_single_image(
             if not dry_run:
                 # Save the image with updated EXIF
                 image.save(media_file, exif=exif_data)
+
+                # Delete the .json file after successful metadata application
+                try:
+                    metadata_file.unlink()
+                except Exception:
+                    pass  # Non-fatal if we can't delete
             if VERBOSE:
                 try:
                     if dry_run:
@@ -561,6 +567,12 @@ def process_single_video(
                         meta_keys = ", ".join(metadata_to_apply.keys())
                     except UnicodeEncodeError:
                         pass
+
+                # Delete the .json file after successful metadata application
+                try:
+                    metadata_file.unlink()
+                except Exception:
+                    pass  # Non-fatal if we can't delete
 
                 return (media_file, True, None)
 
